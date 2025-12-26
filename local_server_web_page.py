@@ -26,14 +26,56 @@ received_messages = st.session_state.received_messages
 
 
 st.sidebar.header("Server Configuration")
-SERVER_HOST = st.sidebar.text_input("Server Host", value="2403:8600:2090:14::20")
-SERVER_PORT = st.sidebar.number_input("Server Port", value=4059, min_value=1, max_value=65535)
+# Leave host empty to bind to all addresses (IPv4 and/or IPv6)
+SERVER_HOST = st.sidebar.text_input("Server Host", value="")
+SERVER_PORT = st.sidebar.number_input("Server Port", value=4059, min_value=1, max_value=65535) 
 
 def run_server():
-    server_socket = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    # Resolve address and choose correct socket family (IPv4/IPv6)
+    # Choose bind host: if left blank, prefer IPv6 any ('::') then fallback to IPv4 any ('0.0.0.0')
+    host_to_try = SERVER_HOST if SERVER_HOST else '::'
+    try:
+        addrinfos = socket.getaddrinfo(host_to_try, SERVER_PORT, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        family, socktype, proto, canonname, sockaddr = addrinfos[0]
+    except Exception:
+        try:
+            addrinfos = socket.getaddrinfo('0.0.0.0', SERVER_PORT, socket.AF_UNSPEC, socket.SOCK_STREAM)
+            family, socktype, proto, canonname, sockaddr = addrinfos[0]
+        except Exception as e:
+            received_messages.append(f"Address resolution error: {e}")
+            try:
+                st.error(f"Address resolution error: {e}")
+            except Exception:
+                pass
+            return
+
+    server_socket = socket.socket(family, socket.SOCK_STREAM)
     server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server_socket.settimeout(1) 
-    server_socket.bind((SERVER_HOST, SERVER_PORT))
+    # Allow dual-stack if using IPv6
+    if family == socket.AF_INET6:
+        try:
+            server_socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except Exception:
+            pass
+
+    server_socket.settimeout(1)
+    try:
+        server_socket.bind(sockaddr)
+        # record bound address for UI and logging
+        received_messages.append(f"Server bound to {sockaddr}")
+        try:
+            st.session_state['bound_address'] = sockaddr
+        except Exception:
+            pass
+    except Exception as e:
+        received_messages.append(f"Bind error: {e}")
+        try:
+            st.error(f"Bind error: {e}")
+        except Exception:
+            pass
+        server_socket.close()
+        return
+
     server_socket.listen(5)
     try:
         while not closed_flag.is_set():
@@ -44,12 +86,13 @@ def run_server():
                 client_threads[client_address] = receive_thread
                 clients[client_address] = client_socket
                 connected_clients.append(client_address)
+                # update client list in sidebar
                 if not connected_clients:
                     client_list = "No clients connected"
                 else:
                     client_list = "\n".join(str(client) for client in connected_clients)
                 st.sidebar.write("### Connected Clients")
-                st.sidebar.write(client_list)    
+                st.sidebar.write(client_list)
             except socket.timeout:
                 continue
             except Exception as e:
@@ -100,8 +143,13 @@ def main():
         if "server_started" not in st.session_state:
             threading.Thread(target=run_server, daemon=True).start()
             st.session_state["server_started"] = True
-            st.write(f"Server - **{SERVER_HOST}** : **{SERVER_PORT}**")
+            st.write(f"Server starting on **{SERVER_HOST or 'all interfaces'}** : **{SERVER_PORT}**")
             st.success("Server started!")
+
+    # Show the actual bound address if available
+    if "bound_address" in st.session_state:
+        bound = st.session_state['bound_address']
+        st.info(f"Bound address: {bound}")
     
     st.sidebar.write("### Connected Clients")
     st.sidebar.write(st.session_state.connected_clients or "No clients connected")
